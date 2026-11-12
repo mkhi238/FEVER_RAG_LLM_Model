@@ -1,19 +1,18 @@
-import argparse
 import json
-import random
-from collections import defaultdict
-
 import torch
 import torch.nn as nn
 import numpy as np
 from torch.utils.data import Dataset, DataLoader
 from torch.optim import AdamW
-from sklearn.metrics import confusion_matrix
+from sklearn.metrics import accuracy_score
 from tqdm import tqdm
 from pathlib import Path
 import matplotlib.pyplot as plt
-from claimscan.config import config
-from claimscan.verifier.deberta_verifier import FEVERVerifier
+from config import config
+from DeBERTa_Model import FEVERVerifier
+
+#the Dataset class is another framework class like nn.Module, but this class needs you to define everything since it does not come with any inherret defined methods
+#The purpose of Dataset is just to allow Pytorch to know that the DatasetLoader is infact a dataset loader, meaning that the class must contain the appropriate functions
 
 class FEVERDatasetLoader(Dataset):
   def __init__(self, examples, model):
@@ -39,117 +38,76 @@ class FEVERDatasetLoader(Dataset):
 
     } 
 
-def split_examples(examples, val_frac=0.2, seed=19):
-  """Stratified train/val split that keeps all of a claim's examples on one side.
+#batching math:
+# 5000 max examples (so like maybe 7335 including positive and negatives)
+#80% for training = 7335 training examples 
+#Batch size 8 = 6112 ÷ 8 =  iterations per epoch (764), each batch triggers one weight updates
+# Fwd pass: process 8 examples, get preds, calcualte loss, backwards pass (loss.backward(), calculate gradients for all parameters), 
+# update weights (optimizer.step(), adjust all model weights using those gradients), Reset: optimizer.zero_grad() - clear gradients for next batch
+# So with 764 batches per epoch, model gets updated 764 times per epoch, Over 3 epochs = 764 × 3 = 2,292 total weight updates, Each update uses gradients from 8 training examples
+# Smaller batches = more frequent updates = more learning opportunities, The learning happens incrementally - the model gets slightly better after each batch as it adjusts 
+# its weights based on the errors it made on those 8 examples.
+#3 epochs to avoid overfit
 
-  prepare.py writes examples grouped by label (all TRUE, then FALSE, then NEI), so the old
-  ``examples[:80%]`` split gave a validation set that was 100% NEI. Claims are grouped by
-  claim_id (a claim can have both a TRUE and an NEI example) and stratified by their label set.
-  """
-  by_claim = defaultdict(list)
-  for ex in examples:
-    by_claim[ex.get("claim_id", id(ex))].append(ex)
-  strata = defaultdict(list)
-  for cid, exs in by_claim.items():
-    strata[tuple(sorted({e["label"] for e in exs}))].append(cid)
+def train_model():
+  train_file = config.verifier_output_dir / "training_data.json" / "training_data.json"
 
-  rng = random.Random(seed)
-  val_ids = set()
-  for key in sorted(strata):
-    cids = sorted(strata[key], key=str)
-    rng.shuffle(cids)
-    val_ids.update(cids[:round(len(cids) * val_frac)])
+  with open(train_file, 'r') as f:
+    examples = json.load(f)
 
-  train = [e for cid, exs in by_claim.items() if cid not in val_ids for e in exs]
-  val = [e for cid, exs in by_claim.items() if cid in val_ids for e in exs]
-  rng.shuffle(train)
-  return train, val
-
-
-def label_counts(examples):
-  counts = defaultdict(int)
-  for e in examples:
-    counts[e["label"]] += 1
-  return dict(counts)
-
-
-def evaluate(model, loader, device, desc="Validation"):
-  """Accuracy, per-class recall and the confusion matrix (rows = gold, cols = predicted)."""
-  model.eval()
-  preds, golds = [], []
-  with torch.no_grad():
-    for batch in tqdm(loader, desc=desc):
-      logits = model(batch['input_ids'].to(device), batch['attention_mask'].to(device))
-      preds.extend(torch.argmax(logits, dim=1).tolist())
-      golds.extend(batch['label'].tolist())
-
-  names = sorted(config.label_mapping, key=config.label_mapping.get)
-  cm = confusion_matrix(golds, preds, labels=list(range(len(names))))
-  per_class = {n: (cm[i, i] / cm[i].sum() if cm[i].sum() else float("nan")) for i, n in enumerate(names)}
-  return {"acc": float(np.trace(cm) / max(cm.sum(), 1)), "per_class": per_class, "confusion": cm, "names": names}
-
-
-def print_eval(result):
-  print(f"  Val Acc: {result['acc']:.4f}")
-  for n, r in result["per_class"].items():
-    print(f"    {n:>16}: {r:.4f}")
-  print("  Confusion (rows gold, cols pred: " + ", ".join(result["names"]) + ")")
-  print("\n".join("    " + str(row) for row in result["confusion"].tolist()))
-
-
-def load_examples(path):
-  with open(path, 'r') as f:
-    return json.load(f)
-
-
-def eval_checkpoint(data_file, checkpoint=None):
-  """Score a saved verifier on every example in data_file (use a held-out file, e.g. from --split validation)."""
-  examples = load_examples(data_file)
-  print(f"Evaluating on {len(examples)} examples {label_counts(examples)}")
-  model = FEVERVerifier()
-  model.load_state_dict(torch.load(checkpoint or config.verifier_checkpoint, map_location="cpu"))
-  device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-  model.to(device)
-  loader = DataLoader(FEVERDatasetLoader(examples, model), batch_size=config.eval_batch_size, shuffle=False)
-  result = evaluate(model, loader, device, desc="Eval")
-  print_eval(result)
-  return result
-
-
-def train_model(train_file=None, out_dir=None):
-  examples = load_examples(train_file or config.verifier_training_data)
+  
   print(f"Loaded {len(examples)} examples")
 
-  train_examples, val_examples = split_examples(examples)
-  print(f"Training: {len(train_examples)} {label_counts(train_examples)}")
-  print(f"Validation: {len(val_examples)} {label_counts(val_examples)}")
+  idx = int(0.8 * len(examples))
+  train_examples = examples[:idx]
+  val_examples = examples[idx:]
+
+  print(f"Training: {len(train_examples)}, Validation: {len(val_examples)}")
 
   model = FEVERVerifier()
+  #Dataset defines how to access individual data points. It must have __len__ and __getitem__, and handles specific data format and processing
   train_dataset = FEVERDatasetLoader(train_examples, model)
   val_dataset = FEVERDatasetLoader(val_examples, model)
 
+  #Dataloader Handles the common aspects of ALL training (batching, shuffling, etc.)
+  #PyTorch cannot handle our specific JSON format, so it needs a custom Dataset class. But once done, it can efficiently batch and shuffle with DataLoader
+  
+  #shuffle true for training to randomize order of examples in each epoch to prevent memorization and generalizes
+  #want to keep validation non-shuffled to replicate it everytime
+
+  #training: Smaller batches for training, Each gradient update uses 8 examples,ore frequent weight updates = more learning opportunities and less GPU memory
+  #validation: Larger batches for validation, No gradient computation needed (using torch.no_grad()), can process more GPU memory
+
+  #Dataloader calls the __getitem__ method automatically; when we iterate over Dataloader in 
+  #for batch in train_loader
+  #Dataloader will automatically call the daataset, and will then do 
+  #for idx in index: train_datset.__getitem__(idx) 
   train_loader = DataLoader(train_dataset, batch_size=config.batch_size, shuffle=True)
   val_loader = DataLoader(val_dataset, batch_size=config.eval_batch_size, shuffle=False)
 
   device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
   print(f"Using device: {device}")
 
+  #the .to method is another inherited method from nn.module, moves the model to either CPU or GPU memory
   model.to(device)
   optimizer = AdamW(model.parameters(), lr = config.learning_rate, weight_decay=0.01)
   criterion = nn.CrossEntropyLoss()
 
   train_losses, train_accs, val_accs = [], [], []
   for epoch in range(config.num_epochs):
+    #set it into training mode
     model.train()
     total_loss = 0
     correct = 0
     total = 0
 
     for batch in tqdm(train_loader, desc = f"Epoch {epoch+1} Training"):
+      #able to get these since train_loader automatically runs __getitem__()
       input_ids = batch['input_ids'].to(device)
       attention_mask = batch['attention_mask'].to(device)
       labels = batch['label'].to(device)
 
+      #this step resets the gradients once they have been updated, so new gradients arent cumulative and new gradients are adjusted without the old ones
       optimizer.zero_grad() # Reset gradients
 
       #forward pass
@@ -158,11 +116,12 @@ def train_model(train_file=None, out_dir=None):
       #Crossentropy loss being run
       loss = criterion(logits, labels)
 
+      #backwards pass/backpropogation (.backwards() is a nn method that can be run on 2d tensors only)
       # Calculate gradients  
-      loss.backward()
+      loss.backward() #calculates the gradients, but doenst apply them 
 
       # Update weights
-      optimizer.step()
+      optimizer.step() #applies the gradients
 
       total_loss += loss.item()
       preds = torch.argmax(logits, dim = 1)
@@ -172,8 +131,23 @@ def train_model(train_file=None, out_dir=None):
     train_acc = correct/total
     avg_loss = total_loss / len(train_loader)
 
-    result = evaluate(model, val_loader, device, desc=f"Epoch {epoch+1} Validation")
-    val_acc = result["acc"]
+    model.eval()
+    correct = 0
+    total = 0
+
+    with torch.no_grad():
+      for batch in tqdm(val_loader, desc=f"Epoch {epoch+1} Validation"):
+        input_ids = batch['input_ids'].to(device)
+        attention_mask = batch['attention_mask'].to(device)
+        labels = batch['label'].to(device)
+        
+        logits = model(input_ids, attention_mask)
+        
+        preds = torch.argmax(logits, dim=1)
+        correct += (preds == labels).sum().item()
+        total += labels.size(0)
+
+    val_acc = correct/total
 
     train_losses.append(avg_loss)
     train_accs.append(train_acc)
@@ -182,9 +156,9 @@ def train_model(train_file=None, out_dir=None):
     print(f"Epoch {epoch + 1}:")
     print(f"Train Loss: {avg_loss:.4f}")
     print(f"  Train Acc: {train_acc:.4f}")
-    print_eval(result)
+    print(f"  Val Acc: {val_acc:.4f}")
   
-  epochs = np.arange(1, len(train_losses) + 1)
+  epochs = np.arange(1, len(train_losses) + 1) #+1 needed since range doesnt include stop val
   plt.figure(figsize=(12, 4))
   plt.subplot(1, 2, 1)
   plt.plot(epochs, train_losses, 'b-', label='Training Loss')
@@ -204,28 +178,21 @@ def train_model(train_file=None, out_dir=None):
   plt.grid(True)
 
   plt.tight_layout()
-  save_dir = Path(out_dir or config.verifier_output_dir) / "trained_model"
-  save_dir.mkdir(exist_ok=True, parents=True)
-  plt.savefig(save_dir / "training_curves.png")  # plt.show() blocks / does nothing headless
-  plt.close()
+  plt.show()
 
+  save_dir = config.verifier_output_dir / "trained_model"
+  save_dir.mkdir(exist_ok=True, parents=True)
   torch.save(model.state_dict(), save_dir / "model.pt")
   print(f"Model saved to {save_dir}")
 
   return model
 
 if __name__ == "__main__":
-  ap = argparse.ArgumentParser(description="Train the DeBERTa verifier, or --eval-only a saved checkpoint.")
-  ap.add_argument("--data", type=Path, default=config.verifier_training_data, help="examples json from prepare.py")
-  ap.add_argument("--eval-only", action="store_true", help="score the saved checkpoint on all of --data")
-  ap.add_argument("--checkpoint", type=Path, default=None, help="default: config.verifier_checkpoint")
-  ap.add_argument("--out-dir", type=Path, default=None,
-                  help="save to <out-dir>/trained_model (default: config.verifier_output_dir, overwrites the current model)")
-  args = ap.parse_args()
+  train_file = config.verifier_output_dir / "training_data.json"
 
-  if not args.data.exists():
-    print(f"Data not found: {args.data}")
-  elif args.eval_only:
-    eval_checkpoint(args.data, args.checkpoint)
+  if not train_file.exists():
+    print(f"Training data not found: {train_file}")
+
   else:
-    train_model(args.data, args.out_dir)
+    model = train_model()
+    print("Complete")

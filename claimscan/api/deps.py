@@ -1,51 +1,41 @@
-"""Holds the loaded models for the API (was dependancy.py; main.py imported api.dependencies).
+import torch
+from pathlib import Path
+import pandas as pd
+import sys
+verifier_dir = Path(r"C:\Users\mukun\crisis-claim-analysis\src\rag\Verifier")
+retriever_dir = Path(r"C:\Users\mukun\crisis-claim-analysis\src\rag\Retriever")
+#sys.path is Python's list of directories to search for modules when you do import
+#sys.path.insert(0, str(retriever_dir)) adds your retriever directory to the beginning of that list (position 0 = first priority)
+sys.path.insert(0, str(retriever_dir))
+sys.path.insert(0, str(verifier_dir))
+from DeBERTa_Model import FEVERVerifier
+from faiss_sentence_retriever import FAISSRetriever
+from config import config
 
-Loads the verifier and the retriever once. Sentence text comes from the SQLite sentence store
-(claimscan.evidence.store), so the 4 GB corpus is never loaded into RAM.
-"""
-import logging
-import threading
-
-from claimscan.config import config
-from claimscan.pipeline import Services, load_retriever, load_verifier
-
-log = logging.getLogger("claimscan.api")
-
-
-def load_aggregator(cfg=config):
-  """Structured LLM for the rear aggregator, or None when disabled (or langchain is missing: fail open)."""
-  if not cfg.aggregator_enabled:
-    return None
-  try:
-    from claimscan.aggregation import build_llm
-    return build_llm(cfg)
-  except Exception as e:
-    log.warning("rear aggregator disabled, could not build the LLM client: %r", e)
-    return None
-
-
-def load_services(cfg=config) -> Services:
-  from claimscan.evidence.store import SentenceStore
-  from claimscan.rerank import load_reranker
-  return Services(model=load_verifier(cfg), retriever=load_retriever(cfg), corpus_df=SentenceStore(cfg.sentence_store),
-                  reranker=load_reranker(cfg))
+#dependancy creates a container class which holds and manages the models; sets up a manager to access and load them
 
 
 class ModelService:
   def __init__(self):
-    self.services: Services | None = None
-    self.aggregator_llm = None   # structured runnable for the rear aggregator; None = off
-    # One claim at a time: inference is CPU-bound (parallel requests would only thrash the cores),
-    # and the BM25 searcher (Lucene via pyserini) is not thread-safe.
-    self.lock = threading.Lock()
+    self.model = None
+    self.retriever = None
+    self.corpus_df = None
 
   def load(self):
-    self.services = load_services(config)
-    self.aggregator_llm = load_aggregator(config)
-    print("Load Complete", flush=True)
+    #loads model into memory
+    self.model = FEVERVerifier()
+    model_path = config.verifier_output_dir / "trained_model" / "model.pt"
+    self.model.load_state_dict(torch.load(model_path))
+    self.model.eval()
+
+    #loads retriever and corpus
+    self.retriever = FAISSRetriever(config.retriever_index_dir, config.retriever_model)
+    self.corpus_df = pd.read_parquet(config.corpus)
+
+    print('Load Complete')
 
   def is_loaded(self):
-    return self.services is not None
+    return self.model is not None
 
-
+#load model into RAM
 model_service = ModelService()

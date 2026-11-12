@@ -1,85 +1,76 @@
-"""FEVER fact-check API. Run: uvicorn claimscan.api.main:app
-
-Serves exactly the evaluated pipeline (claimscan.pipeline.fact_check_detailed, k=30, threshold
-0.5), so the benchmark numbers describe what this endpoint returns. The ClaimScan plan
-replaces this with LangServe later.
-"""
-import logging
-import time
-from contextlib import asynccontextmanager
-
 from fastapi import FastAPI, HTTPException
+import torch
+from api.models import ClaimRequest, FactCheckResponse
+from api.dependencies import model_service
+from score_evidence import get_evidence
 
-from claimscan.aggregation import aggregate_verdict
-from claimscan.api.deps import model_service
-from claimscan.api.schemas import ClaimRequest, Evidence, FactCheckResponse
-from claimscan.pipeline import fact_check_detailed
+#Creates your FastAPI application. The title appears in the auto-generated docs at /docs
+app = FastAPI(title = "FEVER Fact Checker API")
 
-log = logging.getLogger("claimscan.api")
+#This is an event handler that runs automatically when your server starts
+@app.on_event("startup") #decorator that runs the function when the API starts up
+async def startup(): #async not used but convention to use
+  model_service.load() #loads model
 
-K = 30                 # hits retrieved per claim  (same as the benchmark / fact_check_cleaned)
-CONF_THRESHOLD = 0.5   # below this a TRUE/FALSE verdict becomes NOT ENOUGH INFO
-
-
-#runs automatically when the server starts (replaces the deprecated @app.on_event("startup"))
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-  model_service.load() #loads verifier + retriever, opens the sentence store
-  yield
-
-app = FastAPI(title="FEVER Fact Checker API", lifespan=lifespan)
-
-
-def _response_text(label: str, evidence: list) -> str:
-  if label == "TRUE":
-    return f"This statement is TRUE. Evidence: {evidence[0][0]}"
-  if label == "FALSE":
-    return f"This statement is FALSE. Evidence: {evidence[0][0]}"
-  return "Insufficient evidence."
-
-
-# plain def (not async): FastAPI runs it in a worker thread, so the CPU-bound inference
-# doesn't block the event loop and /health stays responsive during a request
-@app.post("/fact-check", response_model=FactCheckResponse)
-def fact_check_endpoint(request: ClaimRequest):
-  if not model_service.is_loaded():
-    raise HTTPException(status_code=503, detail="Models are still loading")
-  t = time.perf_counter()
+@app.post("/fact-check", response_model = FactCheckResponse)
+async def fact_check_endpoint(request: ClaimRequest):
   try:
-    with model_service.lock:
-      v = fact_check_detailed(request.claim, model_service.services, k=K, conf_threshold=CONF_THRESHOLD)
-  except Exception:
-    log.exception("fact-check failed for claim %r", request.claim)
-    raise HTTPException(status_code=500, detail="Internal error while checking the claim")
+    evidence_results = model_service.retriever.search(request.claim, k = 10)
+    evidence = get_evidence(request.claim, evidence_results, model_service.corpus_df)
 
-  # rear aggregator (off by default): may veto TRUE/FALSE to NEI; never raises (fails open)
-  extra = {}
-  label = v.label
-  if model_service.aggregator_llm is not None:
-    a = aggregate_verdict(request.claim, v, model_service.aggregator_llm)
-    label = a.label
-    extra = dict(verifier_prediction=a.verifier_label, veto_requested=a.veto_requested, vetoed=a.vetoed,
-                 veto_reason=a.veto_reason, llm_confidence=a.llm_confidence, explanation=a.explanation,
-                 aggregator_error=a.aggregator_error)
+    if not evidence:
+      return FactCheckResponse(
+        claim = request.claim,
+        prediction = "NOT ENOUGH INFO",
+        response = "No relevant evidence found",
+        confidence = 0.0
+      )
+    encoding = model_service.model.encode_text(request.claim, evidence[:3])
 
-  if not v.evidence:
-    response = "No relevant evidence found"
-  else:
-    response = extra.get("explanation") or _response_text(label, v.evidence)
+    with torch.no_grad():
+      logits = model_service.model(encoding['input_ids'], encoding['attention_mask'])
+      prediction_idx = torch.argmax(logits, dim=1).item()
+      probs = torch.softmax(logits, dim=1)[0]
+    
+    label_map = {0: "TRUE", 1: "FALSE", 2: "NOT ENOUGH INFO"}
+    prediction = label_map[prediction_idx]
 
-  return FactCheckResponse(
-    claim=request.claim,
-    prediction=label,
-    response=response,
-    confidence=v.confidence,
-    probabilities=v.probs,
-    evidence=[Evidence(text=text, source=docid) for text, docid in v.evidence],
-    low_confidence=v.downgraded,
-    latency_ms=(time.perf_counter() - t) * 1000,
-    **extra,
-  )
+    confidence = torch.max(probs).item()
 
+    if confidence < 0.55:
+      prediction = "NOT ENOUGH INFO"
 
+    if prediction == 'TRUE':
+      response = f"This statement is TRUE. Evidence: {evidence[0]}"
+    elif prediction == "FALSE":
+      response = f"This statement is FALSE. Evidence: {evidence[0]}"
+    else:
+      response = "Insufficient evidence."
+    
+    return FactCheckResponse(
+      claim = request.claim,
+      prediction = prediction,
+      response = response,
+      confidence = float(confidence)
+    )
+  
+  except Exception as e:
+    raise HTTPException(status_code = 500, detail = str(e))
+  
 @app.get("/health")
-def health():
-  return {"status": "healthy", "models_loaded": model_service.is_loaded()}
+async def health():
+    return {"status": "healthy", "models_loaded": model_service.is_loaded()}
+      
+
+
+#async means the function can be paused and resumed, allowing other work to happen during waiting periods.
+#normal functions are syncrobnous, meaning that the program stops and waits for the function to finish
+#async def get_data() - When it hits async, the function pauses and lets other tasks run. When syncronous finishes, it resumes.
+#async enables concurrency - ability to handle multiple things at once by switching tasks during wait time
+#/fact-check endpoint being async means while one request waits for model inference, another request can start processing
+#async means a function can pause and let other work happen while waiting. So like two functions would run concurrently 
+#async needs the await keyword - here async does nothing other than acts as a keyword for FastAPI since there is no await
+
+#when you use async with FastAPI without await, FastAPI uses thread pools (not the async event loop) to achieve concurrency.
+#FastAPI handles the threading automatically. Works well for most ML inference APIs. async just acts as a wrapper, and then allows FastAPI to 
+#use thread pools to work
