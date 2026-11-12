@@ -8,7 +8,7 @@ from sentence_transformers import SentenceTransformer
 MODEL_NAME = "BAAI/bge-small-en-v1.5"
 
 class FAISSRetriever:
-  def __init__(self, index_dir, model_name = MODEL_NAME, index_file = "faiss_index_175.bin", docids_file = "all_docids_175.csv", nprobe = 64):
+  def __init__(self, index_dir, model_name = MODEL_NAME, index_file = "faiss_index_175.bin", docids_file = "all_docids_175.csv", nprobe = 64, mmap = False):
     self.index_dir = Path(index_dir)
     self.model_name = model_name
 
@@ -21,11 +21,7 @@ class FAISSRetriever:
     
     print(f"Loading FAISS index from {index_path}{' (mmap)' if mmap else ''}")
     # mmap: the 26 GB bge index then needs ~0.85 GB RAM; the OS pages lists in on demand
-    ondisk = index_path.with_suffix(".ivfdata").exists()
-    # On-disk index (faiss_extend.py: <name>.bin + <name>.ivfdata) mmaps its .ivfdata itself (IO_FLAG_MMAP on it segfaults).
-    # Find the .ivfdata next to the .bin (its stored absolute path differs in Docker) and open it read-only (ro mounts).
-    ONDISK = faiss.IO_FLAG_ONDISK_SAME_DIR | faiss.IO_FLAG_READ_ONLY
-    self.index = faiss.read_index(str(index_path), ONDISK if ondisk else (faiss.IO_FLAG_MMAP if mmap else 0))
+    self.index = faiss.read_index(str(index_path), faiss.IO_FLAG_MMAP if mmap else 0)
 
     # Set search parameters for IVF index
     if hasattr(self.index, 'nprobe'):
