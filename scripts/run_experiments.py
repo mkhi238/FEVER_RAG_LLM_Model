@@ -93,10 +93,9 @@ def run_experiment(k_value, conf_threshold):
         false_negatives += 1
       
     accuracy = correct/len(test_claims)
-    # 0 instead of ZeroDivisionError when nothing is predicted / labelled TRUE
-    recall = true_positives / max(false_negatives + true_positives, 1)
-    precision = true_positives / max(true_positives + false_positives, 1)
-    f1_score = (2 * precision * recall) / (precision + recall) if precision + recall else 0.0
+    recall = true_positives / (false_negatives + true_positives)
+    precision = true_positives / (true_positives + false_positives)
+    f1_score = (2 * precision * recall) / (precision + recall)
 
     mlflow.log_metrics({
       "accuracy": accuracy,
