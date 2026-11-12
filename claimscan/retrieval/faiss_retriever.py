@@ -8,7 +8,7 @@ from sentence_transformers import SentenceTransformer
 MODEL_NAME = "BAAI/bge-small-en-v1.5"
 
 class FAISSRetriever:
-  def __init__(self, index_dir, model_name = MODEL_NAME, index_file = "faiss_index_175.bin", docids_file = "all_docids_175.csv", nprobe = 64, mmap = False):
+  def __init__(self, index_dir, model_name = MODEL_NAME, index_file = "faiss_index_175.bin", docids_file = "all_docids_175.csv", nprobe = 64):
     self.index_dir = Path(index_dir)
     self.model_name = model_name
 

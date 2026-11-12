@@ -1,40 +1,19 @@
-# ClaimScan runtime dependencies: what the API and the pipeline import
-# (claimscan.api -> pipeline -> FAISS retriever -> neurosymbolic evidence scoring -> DeBERTa verifier).
-# Lower bounds = versions verified in .venv (2026-11-24); upper bounds only where a major release
-# is known to change behaviour. pyproject.toml reads this file, so `pip install -e .` installs exactly this.
-#
-# Training, evaluation, BM25 and the experimental LLM stack: requirements-dev.txt
-# (pip install -r requirements-dev.txt; it includes this file).
-#
-# torch: no index here on purpose. .venv uses the CUDA build (cu126, RTX 2060); the Docker image
-# installs the CPU wheel from https://download.pytorch.org/whl/cpu first, and pip then treats this
-# line as already satisfied instead of pulling ~3 GB of CUDA wheels from PyPI.
-
-# --- models
-torch>=2.14
-transformers>=5.22,<6           # 5.x loads stored dtype; verifier/deberta_verifier.py casts DeBERTa back to fp32
-sentencepiece>=0.2.3            # DeBERTa-v3 ships only spm.model ...
-protobuf>=7.36,<8               # ... and converting it to a fast tokenizer needs protobuf (without it
-                                # transformers falls back to tiktoken and fails on spm.model)
-sentence-transformers>=6.3,<7   # bge-small query encoder
-
-# --- retrieval + data
-faiss-cpu>=1.16
-pyserini>=2.4,<3                # BM25 (Lucene) half of the shipped hybrid retriever; needs Java 21.
-                                # The faiss-only Docker image (WITH_BM25=0) filters this line out.
-numpy>=2.5
-pandas>=3.1,<4
-pyarrow>=26.0                   # parquet (docids, corpus) and the sentence-store builder
-
-# --- serving + config
-fastapi>=0.162
-uvicorn>=0.54
-httpx>=0.28                     # Cohere / OpenAI rerank backends (rerank.backend)
-pydantic>=2.14,<3
-pyyaml>=6.0
-
-# --- rear aggregator (optional, OFF by default: aggregator.enabled / CLAIMSCAN_AGGREGATOR_ENABLED).
-# ChatOpenAI talks to llama-server's OpenAI-compatible /v1. Imported lazily, so the API runs without them.
-langchain-core>=1.8,<2
-langchain-openai>=1.7,<2
-langchain-together>=0.4,<1        # rear aggregator on Together AI (aggregation.build_llm when a key is set)
+# ClaimScan direct dependencies. The previous file was a 226-line Windows pip freeze
+# (pywin32, pywinpty, ...) that could not install on Linux.
+torch
+transformers
+sentencepiece
+sentence-transformers
+faiss-cpu
+numpy
+pandas
+pyarrow
+datasets
+scikit-learn
+matplotlib
+tqdm
+mlflow
+fastapi
+uvicorn
+pydantic
+pyyaml

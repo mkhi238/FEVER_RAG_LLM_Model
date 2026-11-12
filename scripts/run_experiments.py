@@ -1,20 +1,12 @@
 """Sweep retrieval k and confidence threshold over a fixed claim list; log to MLflow.
 Was experiments/run_experiments.py. It used to patch model/retriever/corpus into
 test_rag's globals; it now passes a Services object to fact_check_cleaned.
-Logs to the project MLflow store (claimscan.tracking: SQLite under artifacts_root).
 """
-import tempfile
-from pathlib import Path
-
-import matplotlib
-matplotlib.use("Agg")
+import mlflow
 import matplotlib.pyplot as plt
 from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay
 
 from claimscan.pipeline import fact_check_cleaned, load_services
-from claimscan.tracking import setup_mlflow
-
-mlflow = setup_mlflow("fever_fact_checking")
 
 test_claims = [
     # Clear factual claims
@@ -138,6 +130,9 @@ if __name__ == "__main__":
   print("Loading model and retriever...")
   services = load_services()
   print("Loading complete!\n")
+
+  mlflow.set_experiment("fever_fact_checking")
+  print("completed")
 
   run_experiment(k_value=10, conf_threshold=0.50)
   run_experiment(k_value=30, conf_threshold=0.65)

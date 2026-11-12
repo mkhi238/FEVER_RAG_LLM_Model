@@ -1,105 +1,90 @@
-# ClaimScan (RAG + RL)
+# FEVER Fact-Checking System with RAG
 
-Right now this is a FEVER fact-checker that works. You give it a claim, it pulls evidence from a 25.2M-sentence Wikipedia corpus, scores that evidence, and a DeBERTa NLI verifier says TRUE, FALSE or NOT ENOUGH INFO. A Gemma rear aggregator then explains the verdict.
+An end-to-end fact-checking pipeline using Retrieval-Augmented Generation (RAG) to verify claims against a 17.1M sentence Wikipedia corpus. Combines FAISS dense retrieval with a fine-tuned DeBERTa-v3 verifier model.
 
-I'm still going to do RAG + RL, but I really am going to pivot the idea now a bit towards something I can actually use. I find often when I'm reading papers, I want quick definitions over highlighted words with AI. Like 1-2 sentence definitions. I highlight over the word, ask for a definition/description, and it gives it to me. That would make reading papers SO easy for me. It's also the perfect project for me to practice my agentic coding + workflow + sys design.
+This is the base for **ClaimScan** (RAG + RL): a LangGraph research agent, reranker, LoRA SFT and GRPO. Those parts are not built yet. Their packages exist as empty slots (`claimscan/agents`, `graph`, `rerank`, `serve`).
 
-## What works now
+## Overview
 
-```
-claim
-  -> retriever: hybrid FAISS (bge-small) + BM25 (Lucene, no RM3), fused with RRF (k=60)
-  -> reranker: Cohere rerank-v3.5 (top 10 of 100)
-  -> neurosymbolic layer: retrieval rank prior x claim-type rules
-  -> verifier: DeBERTa-v3 NLI (MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli) -> TRUE / FALSE / NOT ENOUGH INFO
-  -> rear aggregator: Gemma-3-4b (LoRA SFT + DPO), writes the explanation
-```
+This system verifies factual claims by:
+1. Retrieving relevant evidence from Wikipedia using dense vector search (FAISS)
+2. Scoring and filtering evidence based on claim-type patterns
+3. Classifying claims as TRUE, FALSE, or NOT ENOUGH INFO using a neural verifier (deBERTa-v3)
 
-- **Neurosymbolic layer** (`claimscan/neurosymbolic_layer/`): whole-word rules (hedge words, word overlap, page-title bonus, claim-type rules), clamped so no single keyword can sink or dominate a sentence. The goal was for it to work decently well without being too restrictive or too useless either.
-- **NEI rule:** if the verifier's P(NEI) >= 0.2, a TRUE/FALSE becomes NOT ENOUGH INFO (`verifier.nei_prob_threshold`). We should strictly be using the confidence the verifier gives on NEI directly.
-- **Rear aggregator:** we need an LLM in the back to pick up the responses and give an answer. The rear takes from the verifier the softmax output and the top k evidence used to come to that conclusion. It used to have veto power (it could only turn TRUE/FALSE into NEI), but it vetoed too many correct verdicts, so I took away its veto power. Now the LLM only explains. It's off by default in the API (`aggregator.enabled: false`) and fails open: if the server is down you just get the verifier's verdict.
+Built for the FEVER (Fact Extraction and VERification) dataset with modifications for real-world claim types.
 
-**Numbers** (`/fever-full-test 300`, 300 FEVER validation claims, k=30): label accuracy 0.67 with the NEI rule (0.65 without it, FEVER score 0.467). Per gold label the verifier gets TRUE 91%, FALSE 76%, NEI 28% (before the NEI rule), so most errors are NEI claims called TRUE/FALSE. Retrieval isn't the limit. If data is the issue, it's data everywhere; in the retriever and in the fine tuning stages. We probably need to train on a LOT more data.
+## Architecture
+Input Claim - FAISS Retriever (BGE embeddings) - Evidence Quality Scoring (pattern-based filters, using claim type, similarity scores, e.t.c) - DeBERTa-v3 Verifier
+↓
+Prediction: TRUE/FALSE/NOT ENOUGH INFO
 
-## Where this is going
+## Features
 
-The pipeline is simple:
-
-```
-prompt
-  -> Qwen decomposer        (the shepherd: decompose to claims, write the queries)
-  -> retriever              (data facts are stored here)
-  -> reranker               (you don't need DeBERTa for the reranker)
-  -> loop until we determine it is ok   (enough evidence? change k or search again, max 3 loops)
-  -> verifier               (optional: only if the Qwen decomposer determined it to be a verification task)
-  -> Gemma rear aggregator  (takes in all and outputs a response)
-```
-
-Gemma for back, Qwen for front. The Qwen decomposer can still just be a small Qwen agent, just the 4B model inheriting more tasks. This makes sense since it's not executing complex tasks, and we know small models can work with RL anyways. This also acts a lot more like a traditional RAG pipeline, and it also enables us to scale more data (papers, definitions, data, knowledge, all sorts of things, not just FEVER).
-
-We are pivoting this towards **explanation** rather than claim verification.
-
-One thing I really wanted to do was to have more semantic ideas in this. The neurosymbolic layer is a start, but I wanted to explore how semanticity/NLP ideas can also be used:
-- **Natural logic + FOL, both, layered.** Natural logic in RAG, i.e. like formal logic, first order models, or learning semantic meaning of words. The claim breaks down into formal logic, and we see if the evidence supports that. We train a DeBERTa to predict the logical relations (same, entailment, negation, unrelated), which is smarter than my own neurosymbolic layer, and it can be extended to other semantic meanings (quantifiers and set theory). Plan: `docs/OVERHAUL.md` (on the `overhaul` branch, not pushed yet).
-- **RL as a librarian.** My own idea: the Qwen model learns to write the searches, rewarded by the FEVER metric, and I suspect it can LEARN real semantic meaning by reasoning. LoRA SFT first, then GRPO. I may do this project in a hackathon where I have a lot more compute, so scaling this up is the next step.
+- Dense Retrieval: FAISS indexing with BGE embeddings for semantic search across 17.1M sentences
+- Pattern-Based Filtering: Claim-type detection (authorship, temporal, comparative, geographic) for evidence relevance, along with line similariy scoring and penalization based on sentence text
+- FastAPI service with health monitoring and structured request/response
+- MLflow integration for hyperparameter evaluation and metrics logging
 
 ## Layout
 
 ```
 claimscan/
-  data/                 FEVER SQLite store (fever_db.py), post-training data
-  retrieval/            FAISS + BM25 retrievers, RRF hybrid, index builders
-  rerank/               Cohere / cross-encoder / OpenAI rerankers
-  neurosymbolic_layer/  claim-type rules and evidence scoring
-  evidence/             evidence selection + SQLite sentence store
-  verifier/             DeBERTa verifiers (HF NLI default, our old checkpoint), training
-  instruct/             front decomposer + rear aggregator (LangChain), posttraining (SFT + DPO)
-  eval/                 recall@k, retriever benchmark, FEVER metric
-  graph/                makes the plots in graphs/
-  api/                  FastAPI service
-  pipeline.py           load_services(), fact_check_detailed()
-configs/default.yaml    all settings
-llamacpp/               llama.cpp build/serve scripts, one config per LLM role
-docker/                 Docker image for the API
+  config.py        single config root (reads configs/default.yaml)
+  data/            build FEVER claims / evidence / corpus parquet + gold map
+  retrieval/       FAISS retriever, embedding + index builders, recall@k eval
+  evidence/        scoring.py (claim-type heuristics), select.py (get_evidence)
+  verifier/        DeBERTa model, training-data prep, training
+  pipeline.py      load_services(), fact_check(), fact_check_cleaned()
+  api/             FastAPI service (to be replaced by LangServe)
+  agents/ graph/ rerank/ serve/   empty, filled by the ClaimScan plan
+configs/default.yaml
+scripts/           verifier_smoke, retriever_smoke, rag_demo, run_experiments, check_label_balance
+tests/
+archive/           old TF-IDF / BM25 / HNSW experiments (not imported)
 ```
 
-## Run it
-
-`requirements.txt` is just what the API needs; `requirements-dev.txt` adds training, eval, BM25, graphs and tests. BM25 (pyserini) also needs a **Java 21 JDK**: `sudo apt install openjdk-21-jdk-headless`.
+## Installation
 
 ```bash
 git clone https://github.com/mkhi238/FEVER_RAG_LLM_Model.git && cd FEVER_RAG_LLM_Model
-source scripts/env.sh                   # caches and temp on D:/E:, not C:
-uv python install 3.12 && uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -r requirements-dev.txt
-uv pip install --python .venv/bin/python --no-deps -e .
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install --no-deps -e .
+.venv/bin/python -m pytest
 ```
 
-Data, indexes and models live outside the repo, under `artifacts_root` in `configs/default.yaml` (override with `CLAIMSCAN_ARTIFACTS=/path`). The Cohere key goes in the repo-root `.env` (`COHERE_API_KEY=...`, gitignored).
+## Artifacts
+
+Data, FAISS indexes and the verifier checkpoint stay outside the repo, under `artifacts_root` in `configs/default.yaml` (default `/mnt/d/crisis-claim-analysis/artifacts`). To point somewhere else, set `CLAIMSCAN_ARTIFACTS=/path`, or use your own YAML file with `CLAIMSCAN_CONFIG=/path/to.yaml`.
+
+| Path (under artifacts_root) | What | Built by |
+|---|---|---|
+| `data/processed/fever_{claims,corpus,evidence}_parquet`, `fever_gold.json` | FEVER claims, corpus, gold evidence | `python -m claimscan.data.unify` |
+| `dense/faiss_bge_small_en_v1_5/embeddings_shard_*.npy` | bge-small sentence embeddings | `python -m claimscan.retrieval.faiss_embeddings` |
+| `dense/faiss_bge_small_en_v1_5/faiss_index_175.bin` | IVFFlat index, 4096 lists, **26 GB** | `python -m claimscan.retrieval.faiss_indexer` |
+| `verifier/deberta_v1/training_data.json/training_data.json` | verifier training pairs | `python -m claimscan.verifier.prepare` |
+| `verifier/deberta_v1/trained_model/model.pt` | DeBERTa-v3-base verifier | `python -m claimscan.verifier.train` |
+
+## Usage
 
 ```bash
-source .venv/bin/activate && source scripts/env.sh
-uvicorn claimscan.api.main:app        # POST /fact-check {"claim": "..."}, GET /health
-python -m pytest -q                   # unit tests (also run by CI on every push)
-python scripts/verifier_smoke.py      # just the verifier
+python scripts/verifier_smoke.py          # verifier only; runs on 16 GB RAM
+python scripts/rag_demo.py                # full pipeline; needs RAM for the 26 GB index
+python -m claimscan.retrieval.eval_recall # recall@k on FEVER dev
+python scripts/run_experiments.py         # k / threshold sweep logged to MLflow
+uvicorn claimscan.api.main:app            # POST /fact-check {"claim": "..."}, GET /health
 ```
 
-In Claude Code: `/unit-tests` checks the code is correct, `/fever-full-test 300` checks how accurate the system is. The API runs the same `fact_check_detailed` as the benchmark (k=30), so benchmark numbers are what the API does. Benchmark and training runs are logged to MLflow:
+From Python:
 
-```bash
-mlflow ui --backend-store-uri sqlite:////mnt/d/crisis-claim-analysis/artifacts/mlflow/mlflow.db
+```python
+from claimscan.pipeline import fact_check, load_services
+services = load_services()
+prediction, response = fact_check("Tokyo is the capital of Japan", services)
 ```
-
-Docker: `docker compose up --build -d`, then see [docker/README.md](docker/README.md). The llama.cpp side is walked through in [llamacpp/README.md](llamacpp/README.md).
-
-## Graphs
-
-![Retriever recall_set@k](graphs/retriever_recall_set.png)
-
-Share of the 200 SUPPORTS/REFUTES claims with a full gold evidence set in the top k, which is what the FEVER score needs. From the benchmark run before the full FAISS index (shards 0-174 only). All graphs: [`graphs/`](graphs/README.md), rebuilt with `/graphs`.
 
 ## Known limits
 
-- NEI is the weak spot (28% before the NEI rule, 39% after). Several "NEI" claims are really supported by the retrieved sentences (FEVER label noise).
-- The full FAISS index (39 GB, on disk) is slow cold through the API: 30-110 s per query from D:.
-- The trained Gemma DPO adapter copies its SFT targets (its confidence is always 0.95/0.05).
+- The FAISS index is a 26 GB uncompressed `IndexIVFFlat`, so it doesn't fit on a 16 GB machine. The ClaimScan plan rebuilds it in compressed form.
+- The verifier's 94–95% validation accuracy came from an unshuffled split. It returns NEI with high confidence on some easy supported claims (see `scripts/verifier_smoke.py`). The plan re-evaluates it.
+- `fact_check` uses k=30 and a 0.5 confidence floor. The API uses k=10 and 0.55.
