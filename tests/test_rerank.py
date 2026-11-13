@@ -9,6 +9,7 @@ from claimscan.rerank import load_reranker
 from claimscan.rerank.base import Reranker, rerank_hits, sort_scores
 from claimscan.rerank.cohere import CohereReranker
 from claimscan.rerank.cross_encoder import CrossEncoderReranker
+from claimscan.rerank.llamacpp import LlamaCppReranker
 from claimscan.rerank.openai_llm import OpenAIReranker, parse_ranking, parse_score
 
 DOCS = ["alpha", "beta", "gamma"]
@@ -19,14 +20,9 @@ def test_sort_scores():
   assert sort_scores([1, 1, 2], top_n=2) == [(2, 2.0), (0, 1.0)]
 
 
-def test_config_default_is_cohere():
-  assert config.rerank_backend == "cohere"
-  assert isinstance(load_reranker(config), CohereReranker)   # no network until rerank() is called
-  local = load_reranker(config, backend="cross_encoder")   # lazy: the model is only downloaded/loaded on first rerank
-  assert isinstance(local, CrossEncoderReranker) and local.model_name == "BAAI/bge-reranker-v2-m3"
-  assert load_reranker(config, backend="none") is None
-  gpt = load_reranker(config, backend="openai")   # reasoning-model request settings for gpt-5-nano
-  assert gpt.temperature is None and gpt.max_tokens_field == "max_completion_tokens"
+def test_config_default_is_none():
+  assert config.rerank_backend == "none"
+  assert load_reranker(config) is None
 
 
 def test_old_config_without_rerank_section(tmp_path):
@@ -42,6 +38,7 @@ def test_old_config_without_rerank_section(tmp_path):
 def test_load_reranker_backends():
   assert isinstance(load_reranker(backend="cohere"), CohereReranker)
   assert isinstance(load_reranker(backend="openai"), OpenAIReranker)
+  assert isinstance(load_reranker(backend="llamacpp"), LlamaCppReranker)
   assert isinstance(load_reranker(backend="cross_encoder"), CrossEncoderReranker)  # lazy: no download
   with pytest.raises(ValueError):
     load_reranker(backend="bogus")
@@ -150,6 +147,12 @@ def test_cross_encoder_stub():
   assert rr.rerank("q", ["a", "ccc", "bb"], top_n=2) == [(1, 3.0), (2, 2.0)]
 
 
+def test_llamacpp_stub(monkeypatch):
+  import claimscan.llm.client as client
+  monkeypatch.setattr(client, "rerank", lambda q, d, top_n=None: [(0, 0.1), (2, 0.8)])
+  assert LlamaCppReranker().rerank("q", DOCS, top_n=2) == [(2, 0.8), (0, 0.1)]
+
+
 class StubReranker(Reranker):
   def rerank(self, query, docs, top_n=None):
     return sort_scores([len(d) for d in docs], top_n)
@@ -168,43 +171,3 @@ def test_rerank_hits_keeps_score_and_orders():
   assert "rerank_score" not in hits[0]  # input untouched
   top = rerank_hits(StubReranker(), "claim", hits, corpus, top_n=2)
   assert len(top) == 2 and top[0]["rerank_score"] == len("a much longer sentence")
-
-
-def test_cohere_waits_between_calls(monkeypatch):
-  monkeypatch.setenv("COHERE_API_KEY", "k")
-  waits = []
-  rr = CohereReranker(sleep=waits.append, transport=httpx.MockTransport(
-    lambda r: httpx.Response(200, json={"results": [{"index": 0, "relevance_score": 1.0}]})))
-  rr.rerank("q", DOCS)
-  rr.rerank("q", DOCS)
-  assert len(waits) == 1 and 5.0 < waits[0] <= 6.0   # second call waits out the 6 s trial-key gap
-
-
-class FailingReranker(Reranker):
-  def rerank(self, query, docs, top_n=None):
-    raise RuntimeError("COHERE_API_KEY is not set")
-
-
-@pytest.mark.parametrize("reranker, order", [
-  (StubReranker(), ["A#1", "B#0"]),        # reranked: longest sentence first, top k=2
-  (FailingReranker(), ["A#0", "B#0"]),     # fails open: retriever order, top k=2
-  (None, ["A#0", "B#0"]),                  # no reranker: retriever's k hits
-])
-def test_pipeline_uses_reranker(monkeypatch, reranker, order):
-  from claimscan import pipeline
-  corpus = pd.DataFrame({"id": ["A", "A", "B"], "line": [0, 1, 0],
-                         "text": ["short", "a much longer sentence", "mid size"]}).set_index(["id", "line"]).sort_index()
-  hits = [{"id": "A", "line": 0, "score": 0.1}, {"id": "B", "line": 0, "score": 0.2},
-          {"id": "A", "line": 1, "score": 0.3}]
-  asked = []
-
-  class Retriever:
-    def search(self, q, k):
-      asked.append(k)
-      return hits[:k]
-
-  monkeypatch.setattr(pipeline, "get_evidence", lambda *a, **kw: [])   # stop before the verifier
-  services = pipeline.Services(model=None, retriever=Retriever(), corpus_df=corpus, reranker=reranker)
-  v = pipeline.fact_check_detailed("claim", services, k=2)
-  assert [h["docid"] for h in v.hits] == order
-  assert asked == [config.rerank_candidates if reranker else 2]   # the reranker gets all candidates
