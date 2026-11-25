@@ -20,8 +20,6 @@ from claimscan.api import deps
 from claimscan.api.main import app
 from claimscan.pipeline import Services, Verdict
 
-pytestmark = pytest.mark.usefixtures("veto_on")   # these test the veto gate; it is off by default
-
 try:
   from claimscan.instruct import rear_aggregator as ra
   HAS_CONTRACT = hasattr(ra, "aggregate") and hasattr(ra, "final_label")
@@ -258,7 +256,7 @@ def test_api_no_veto(client_with):
 
 # ---- API key for a hosted aggregator ----
 class CapturedChat:
-  """Stands in for ChatTogether / ChatOpenAI: records the constructor kwargs."""
+  """Stands in for ChatOpenAI: records the constructor kwargs."""
   made = []
 
   def __init__(self, **kw):
@@ -271,12 +269,15 @@ class CapturedChat:
 
 @pytest.fixture
 def capture_chat(monkeypatch):
-  import langchain_together
+  import langchain_openai
 
-  from claimscan.instruct import chat_clients
+  from claimscan.instruct import model
+
+  def not_written(*a, **k):
+    raise NotImplementedError
   CapturedChat.made = []
-  monkeypatch.setattr(langchain_together, "ChatTogether", CapturedChat)   # hosted path (key set)
-  monkeypatch.setattr(chat_clients, "ChatOpenAI", CapturedChat)           # local path (build_chat)
+  monkeypatch.setattr(langchain_openai, "ChatOpenAI", CapturedChat)   # what build_llm's inline fallback imports
+  monkeypatch.setattr(model, "build_chat", not_written)
   return CapturedChat.made
 
 
@@ -289,11 +290,11 @@ def _cfg(**kw):
 
 def test_key_read_from_named_env_var(capture_chat, monkeypatch):
   monkeypatch.setenv("TEST_AGG_KEY", "sk-test-secret-123")
-  aggregation.build_llm(_cfg(aggregator_api_key_env="TEST_AGG_KEY", aggregator_model="meta-llama/Llama-3.3-70B-Instruct-Turbo"))
+  aggregation.build_llm(_cfg(aggregator_api_key_env="TEST_AGG_KEY", aggregator_base_url="https://api.openai.com/v1",
+                             aggregator_model="gpt-5-nano"))
   kw = capture_chat[-1]
   assert kw["api_key"] == "sk-test-secret-123"
-  assert kw["model"] == "meta-llama/Llama-3.3-70B-Instruct-Turbo"
-  assert "base_url" not in kw   # Together's own endpoint, not the local llama-server URL
+  assert kw["base_url"] == "https://api.openai.com/v1" and kw["model"] == "gpt-5-nano"
 
 
 def test_default_key_is_not_needed(capture_chat):
@@ -340,11 +341,3 @@ def test_api_missing_key_fails_open(client_with, monkeypatch):
   with client_with([5.0, 0.0, 0.0], llm=llm) as client:
     body = _post(client)
   assert body["prediction"] == "TRUE" and "TEST_AGG_KEY" in body["aggregator_error"]
-
-
-def test_parse_veto_handles_fences_and_garbage():
-  reply = '```json\n{"veto": true, "veto_reason": "off-topic", "explanation": "[A:0] is about B.", "llm_confidence": 0.95}\n```'
-  out = aggregation.parse_veto(reply)
-  assert out.veto is True and out.llm_confidence == 0.95
-  with pytest.raises(ValueError):
-    aggregation.parse_veto("I cannot answer that.")

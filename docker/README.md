@@ -12,7 +12,7 @@ only for faiss-only images (they must run with `CLAIMSCAN_RETRIEVER=faiss`).
 | mount | host path (default) | what's used |
 |---|---|---|
 | `/artifacts` (ro) | `/mnt/d/crisis-claim-analysis/artifacts` | FAISS index `dense/faiss_bge_small_en_v1_5/` (26 GB, memory-mapped), BM25 Lucene index `sparse/bm25_sentences/index/` (4.3 GB), `data/processed/fever_sentences.sqlite`, verifier `model.pt` |
-| `/hf` (ro) | `/mnt/d/huggingface_cache` | `BAAI/bge-small-en-v1.5`, `microsoft/deberta-v3-base`, `MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli` (the default verifier; offline, nothing is downloaded) |
+| `/hf` (ro) | `/mnt/d/huggingface_cache` | `BAAI/bge-small-en-v1.5`, `microsoft/deberta-v3-base` (offline; nothing is downloaded) |
 | `/models` (ro, `llama` only) | `/mnt/e/llm/models` | the Gemma GGUF for the rear aggregator |
 
 Files: `Dockerfile` and `docker-compose.yml` (repo root), `docker/constraints.txt` (exact versions for the
@@ -24,11 +24,11 @@ image; `requirements.txt` stays the list of what the code needs; `WITH_BM25=0` d
 2. **Keep Docker off C:** Docker Desktop → Settings → Resources → Advanced → *Disk image location* → a
    folder on D: (e.g. `D:\DockerDesktop`). The default is under `%LOCALAPPDATA%` on C:, and the image plus
    build cache is a few GB. Check with `docker info --format '{{.DockerRootDir}}'` and Docker Desktop's setting.
-3. **FEVER SQLite** `<artifacts>/data/processed/fever_sentences.sqlite` (sentences, claims, evidence; replaces
-   loading the 4 GB corpus into RAM). How to build it: `claimscan/data/fever_db.py`. Check it:
+3. **Sentence store** (replaces loading the 4 GB corpus into RAM):
    ```bash
    source .venv/bin/activate && source scripts/env.sh
-   python -m claimscan.evidence.store
+   python -m claimscan.evidence.store build    # ~20-40 min, writes <artifacts>/data/processed/fever_sentences.sqlite
+   python -m claimscan.evidence.store check
    ```
 
 ## Run with compose (recommended)

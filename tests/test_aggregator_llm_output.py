@@ -21,8 +21,6 @@ from claimscan.api import deps
 from claimscan.api.main import app
 from claimscan.pipeline import Services, Verdict
 
-pytestmark = pytest.mark.usefixtures("veto_on")   # these test the veto gate; it is off by default
-
 langchain_openai = pytest.importorskip("langchain_openai")
 
 try:
@@ -70,7 +68,7 @@ class FakeServer:
 @pytest.fixture
 def llm_from(monkeypatch):
   """llm_from(body) -> (the runnable build_llm() returns, wired to a FakeServer, the server)."""
-  from claimscan.instruct import chat_clients as model
+  from claimscan.instruct import model
   real = langchain_openai.ChatOpenAI
 
   def make(body):
@@ -79,7 +77,7 @@ def llm_from(monkeypatch):
     def chat(*a, **kw):
       kw.setdefault("max_retries", 0)
       return real(*a, http_client=httpx.Client(transport=httpx.MockTransport(server)), **kw)
-    # build_llm (no key) -> chat_clients.build_chat -> ChatOpenAI: patch it there
+    # build_llm uses model.build_chat once the user writes it, else its inline ChatOpenAI fallback: patch both
     monkeypatch.setattr(langchain_openai, "ChatOpenAI", chat)
     monkeypatch.setattr(model, "ChatOpenAI", chat, raising=False)
     import dataclasses
@@ -200,9 +198,8 @@ def api_with(monkeypatch, llm_from):
 
 @needs_aggregate
 def test_api_returns_llm_fields(api_with):
-  # logits [1, 0.6, -1] -> TRUE 0.554, NEI 0.075: above the pipeline's 0.5 threshold, below the veto's 0.6,
-  # and P(NEI) under verifier.nei_prob_threshold (0.2)
-  client, _ = api_with([1.0, 0.6, -1.0], completion(veto_json(veto=True, conf=0.95)))
+  # logits [1, 0, 0] -> TRUE at 0.576: above the pipeline's 0.5 NEI threshold, below the veto's 0.6
+  client, _ = api_with([1.0, 0.0, 0.0], completion(veto_json(veto=True, conf=0.95)))
   with client:
     r = client.post("/fact-check", json={"claim": CLAIM})
   assert r.status_code == 200

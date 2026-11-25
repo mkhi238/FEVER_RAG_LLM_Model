@@ -1,6 +1,6 @@
 """Glue between fact_check_detailed and the rear aggregator (claimscan/instruct/rear_aggregator.py).
 
-The aggregator (an LLM on llama-server, or Together AI when a key is set) reads the verifier's verdict + evidence and may veto it,
+The aggregator (an LLM on llama-server, or a hosted OpenAI-compatible API) reads the verifier's verdict + evidence and may veto it,
 which can only turn TRUE/FALSE into NOT ENOUGH INFO. The veto is applied only when the verifier is
 unsure (conf < 0.6) or the LLM is sure (llm_confidence >= 0.9); that gate is fixed in
 rear_aggregator.final_label, not configured here. It is optional and FAILS OPEN: if the server
@@ -12,6 +12,7 @@ langchain installed while the aggregator is disabled.
 """
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import re
@@ -68,7 +69,7 @@ class AggregatedVerdict:
 
 
 def build_llm(cfg):
-  """The structured runnable aggregate() expects: build_chat("aggregator") (port from llamacpp/roles.yaml unless cfg.aggregator_base_url is set), or ChatTogether when a key is set.
+  """The structured runnable aggregate() expects, pointed at cfg.aggregator_base_url. Needs langchain_openai.
 
   The API key comes from the env var NAMED by cfg.aggregator_api_key_env (empty = local llama-server, no key).
   If that var is unset/empty, returns an UnavailableLLM so every request fails open with that reason.
@@ -80,17 +81,24 @@ def build_llm(cfg):
       log.warning("rear aggregator: API key env var %s is missing or empty; every request will fail open", key_env)
       return UnavailableLLM(f"API key env var {key_env} is missing or empty")
     _secrets.add(api_key)
+  else:
+    api_key = "not-needed"   # llama-server ignores the key
 
-  from claimscan.instruct import chat_clients, rear_aggregator, schemas
+  from claimscan.instruct import model, rear_aggregator, schemas
   # the instruct package's VetoOutput wins; the local class is only a fallback until it defines one
   schema = getattr(rear_aggregator, "VetoOutput", None) or getattr(schemas, "VetoOutput", None) or VetoOutput
-  if key_env:
-    # hosted: Together AI (its own endpoint; aggregator_base_url is only for the local llama-server)
-    from langchain_together import ChatTogether
-    chat = ChatTogether(model=cfg.aggregator_model, api_key=api_key,
-                        timeout=cfg.aggregator_timeout, max_retries=0, temperature=0)
-  else:
-    chat = chat_clients.build_chat("aggregator", base_url=cfg.aggregator_base_url, timeout=cfg.aggregator_timeout)
+  kw = dict(base_url=cfg.aggregator_base_url, timeout=cfg.aggregator_timeout)
+  if "api_key" in inspect.signature(model.build_chat).parameters:
+    kw["api_key"] = api_key
+  try:
+    if key_env and "api_key" not in kw:
+      raise NotImplementedError   # build_chat can't take a key yet: a hosted API needs the inline client
+    chat = model.build_chat("aggregator", **kw)
+  except NotImplementedError:
+    # fallback until claimscan/instruct/model.py build_chat is written; delete it then
+    from langchain_openai import ChatOpenAI
+    chat = ChatOpenAI(base_url=cfg.aggregator_base_url, model=cfg.aggregator_model, api_key=api_key,
+                      timeout=cfg.aggregator_timeout, max_retries=0, temperature=0)
   return chat.with_structured_output(schema, method="json_schema")
 
 
@@ -150,39 +158,3 @@ def aggregate_verdict(claim: str, v: Verdict, llm) -> AggregatedVerdict:
                 _redact(f"{type(e).__name__}: {e}"))
     base.aggregator_error = f"aggregator unavailable ({type(e).__name__})"
     return base
-
-
-def parse_veto(text: str, schema=None):
-  """The model's reply -> VetoOutput. Takes the outermost {...}, so ```json fences or extra words around it are fine."""
-  if schema is None:
-    from claimscan.instruct.rear_aggregator import VetoOutput as schema
-  start, end = text.find("{"), text.rfind("}")
-  if start < 0 or end < start:
-    raise ValueError(f"no JSON object in the aggregator reply: {text[:200]!r}")
-  return schema.model_validate_json(text[start:end + 1])
-
-
-def build_hf_llm(adapter_dir, max_new_tokens: int = 256):
-  """The trained aggregator (Gemma + QLoRA SFT/DPO adapter, claimscan/instruct/posttraining.py) on the local GPU,
-  in 4-bit like in training. Returns the runnable aggregate() expects: chat messages -> VetoOutput (greedy decoding)."""
-  import torch
-  from langchain_core.runnables import RunnableLambda
-  from peft import AutoPeftModelForCausalLM
-  from transformers import AutoTokenizer, BitsAndBytesConfig
-
-  tok = AutoTokenizer.from_pretrained(adapter_dir)
-  model = AutoPeftModelForCausalLM.from_pretrained(
-    adapter_dir, dtype=torch.bfloat16, attn_implementation="eager", device_map="cuda",
-    quantization_config=BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
-                                           bnb_4bit_compute_dtype=torch.bfloat16)).eval()
-  roles = {"system": "system", "human": "user", "ai": "assistant"}
-
-  def run(messages):
-    chat = [{"role": roles[m.type], "content": m.content} for m in messages]
-    inputs = tok.apply_chat_template(chat, add_generation_prompt=True, return_dict=True,
-                                     return_tensors="pt").to(model.device)
-    with torch.no_grad():
-      out = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
-    return parse_veto(tok.decode(out[0, inputs["input_ids"].shape[1]:], skip_special_tokens=True))
-
-  return RunnableLambda(run)
