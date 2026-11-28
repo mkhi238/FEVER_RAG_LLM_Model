@@ -63,7 +63,7 @@ MODULES = [
   "claimscan.instruct.prompts",
   "claimscan.instruct.front_decomposer",
   "claimscan.eval.fol_suite",
-  "claimscan.eval.decomposer_run",
+  "claimscan.eval.decomposer_validity",
 ]
 NEEDS_FAISS = [
   "claimscan.retrieval.faiss_retriever",

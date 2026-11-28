@@ -37,9 +37,9 @@ Prior work: ProgramFC (Pan et al. 2023), FOLK (Wang & Shu 2023), ProoFVer, QA-Na
 | `claimscan/verifier/train_task_adapter.py` | LoRA (or `--separate` full) fine-tune of one task |
 | `natlog/automaton.py`, `natlog/verify.py` | (earlier commits) + `table_with(forward_supports)`, `verify_claim(min_sim=, forward_supports=)` |
 | `claimscan/eval/fol_suite.py` | FOL mode of the FEVER suite (`tests/test_fever_suite.py --fol fallback\|llm`): `FOLDecider`, plain vs FOL scored with the FEVER metric, decomposer fallback count |
-| `claimscan/eval/decomposer_run.py` | the decomposer alone on N FEVER claims against llama-server: per-claim JSONL + summary (valid first try / after repair / fallback) |
+| `claimscan/eval/decomposer_validity.py` | the decomposer alone on N FEVER claims against llama-server: per-claim JSONL + summary (valid first try / after repair / fallback) |
 | `configs/default.yaml` `natlog:` | checker, quantifier_mode, min_sim, forward_supports, decomposer_attempts, per-task model / adapter / min_sim, data dirs |
-| tests | `test_fol_formula.py`, `test_fol_verify.py`, `test_front_decomposer.py`, `test_task_verifiers.py`, `test_fol_sft_reward.py`, `test_fol_suite.py`, `test_decomposer_run.py`, `test_task_adapter_training.py` |
+| tests | `test_fol_formula.py`, `test_fol_verify.py`, `test_front_decomposer.py`, `test_task_verifiers.py`, `test_fol_sft_reward.py`, `test_fol_suite.py`, `test_decomposer_validity.py`, `test_task_adapter_training.py` |
 
 ## Decisions made (and why)
 - **JSON, not FOL strings, from the model.** A JSON schema turns into a llama-server grammar, so the output always
@@ -83,13 +83,14 @@ python -m claimscan.neurosymbolic_layer.fol.sft_data                    # -> <ar
 python -m pytest -q tests/test_fol_*.py tests/test_front_decomposer.py tests/test_task_verifiers.py
 python -m pytest -q tests/test_fever_suite.py --fever-claims 10 --fol fallback   # FOL mode, no LLM server (= plain labels)
 python -m pytest -q tests/test_fever_suite.py --fever-claims 10 --fol llm        # FOL mode, decomposer on llama-server
-python -m claimscan.eval.decomposer_run --n 20 [--url http://127.0.0.1:8083/v1]  # decomposer validity, llama-server
+python -m claimscan.eval.decomposer_validity --n 100 --base-url http://127.0.0.1:8085/v1  # decomposer validity, llama-server
 ```
 
 ## Next
-1. Run the decomposer against the real Qwen3-4B on llama-server (the user's llama.cpp build) on ~20 FEVER claims and
-   look at validity / repair rates. Script ready: `python -m claimscan.eval.decomposer_run --n 20`
-   (tested with FakeClient only).
+1. Done (2026-11-28): untrained Qwen3-4B-Instruct-2507 Q4_K_M (llama.cpp CUDA, RTX 2060) on 100 FEVER validation claims:
+   valid first try 0.98, after repair 1.00, fallback 0.00, 2.69 atoms/claim, 3.1 s/claim
+   (`<artifacts>/eval/decomposer_validity/20261128-080019_n100.jsonl`). Format is solved; meaning isn't checked
+   (e.g. "Temple Mount is where Jews turn away from during prayer" came out negated), so SFT should target faithful splits.
 2. Done (2026-11-28): `verify_fol` is a mode of the FEVER suite (`--fol fallback|llm`, `claimscan/eval/fol_suite.py`).
    Not run on real claims yet; `--fol llm` needs the user's llama-server.
 3. FEVER silver SFT records with a teacher (choice of teacher open), then LoRA SFT of the decomposer, then GRPO with
