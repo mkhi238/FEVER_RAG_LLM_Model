@@ -169,3 +169,26 @@ def test_natlog_checker_and_forward_supports():
   assert "⊑" in [op for _, _, op in yes.proof]
   assert yes.label == "TRUE" and yes.op == "⊑" and yes.evidence_idx == 0
   assert no.label == "NOT ENOUGH INFO"
+
+
+def test_validate_natlog_accepts_default_yaml_and_names_bad_keys():
+  from claimscan.config import config
+  from claimscan.neurosymbolic_layer.fol.verify import validate_natlog
+  assert validate_natlog(config)["checker"] in ("verifier", "natlog")      # the natlog: section in default.yaml
+
+  class Bad:
+    natlog = {"checker": "oracle", "quantifier_mode": "all", "min_sim": 2, "decomposer_attempts": 0,
+              "forward_supports": "yes", "tasks": {"define": {"min_sim": -1, "model": "m", "adapter": "a"},
+                                                   "translate": {}}}
+  with pytest.raises(ValueError) as e:
+    validate_natlog(Bad)
+  for key in ("checker", "quantifier_mode", "min_sim 2", "decomposer_attempts", "forward_supports",
+              "tasks.define.min_sim", "tasks.translate", "not both"):
+    assert key in str(e.value), key
+
+
+def test_validate_config_checks_natlog_before_files():
+  from claimscan.config import config, validate_config
+  cfg = config.__class__(**{**config.__dict__, "natlog": {"checker": "oracle"}})
+  with pytest.raises(ValueError, match="natlog"):
+    validate_config(cfg)

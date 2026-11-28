@@ -5,6 +5,7 @@
     decomposition  from the front decomposer (claimscan/instruct/front_decomposer.py); None = the whole claim as one
                    atom (decomposition.fallback), which gives the plain verifier's label
   build_checker(model, cfg, encode=None)  the checker named by natlog.checker in default.yaml
+  validate_natlog(cfg)  checks the natlog: section (config.validate_config calls it)
 """
 from __future__ import annotations
 
@@ -29,6 +30,31 @@ def settings(cfg=None) -> dict:
   s.setdefault("forward_supports", True)
   s.setdefault("decomposer_attempts", 2)
   s["tasks"] = s.get("tasks") or {}
+  return s
+
+
+def validate_natlog(cfg=None) -> dict:
+  """settings(cfg), after checking the natlog: section's values; raises ValueError naming every bad key."""
+  from claimscan.neurosymbolic_layer.fol.hypothesis import QUANTIFIER_MODES
+  from claimscan.verifier.tasks import TASK_NAMES
+  s = settings(cfg)
+  bad = []
+  if s["checker"] not in ("verifier", "natlog"):
+    bad.append(f"checker {s['checker']!r} (verifier | natlog)")
+  if s["quantifier_mode"] not in QUANTIFIER_MODES:
+    bad.append(f"quantifier_mode {s['quantifier_mode']!r} {QUANTIFIER_MODES}")
+  if not isinstance(s["forward_supports"], bool):
+    bad.append(f"forward_supports {s['forward_supports']!r} (true | false)")
+  if not (isinstance(s["decomposer_attempts"], int) and s["decomposer_attempts"] >= 1):
+    bad.append(f"decomposer_attempts {s['decomposer_attempts']!r} (an int >= 1)")
+  sims = [("min_sim", s["min_sim"])] + [(f"tasks.{t}.min_sim", (v or {}).get("min_sim")) for t, v in s["tasks"].items()]
+  bad += [f"{k} {v!r} (0..1)" for k, v in sims if v is not None and not (isinstance(v, (int, float)) and 0 <= v <= 1)]
+  bad += [f"tasks.{t} (tasks: {', '.join(TASK_NAMES)})" for t in s["tasks"] if t not in TASK_NAMES]
+  for t, v in s["tasks"].items():
+    if v and v.get("model") and v.get("adapter"):
+      bad.append(f"tasks.{t}: set model or adapter, not both")
+  if bad:
+    raise ValueError("configs/default.yaml natlog: " + "; ".join(bad))
   return s
 
 

@@ -197,6 +197,9 @@ config = load_config()
 
 
 def validate_config(cfg: ClaimScanConfig = config):
+  from claimscan.neurosymbolic_layer.fol.verify import validate_natlog
+  validate_natlog(cfg)                       # the natlog: section's values (no files needed)
+
   required_files = [
     cfg.sentence_store,
   ]
