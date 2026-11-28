@@ -1,4 +1,5 @@
-"""Prompts for the decomposer (the local Qwen3-4B): structure the claim, write its FOL form and search queries,
+"""Prompts for the decomposer (the local Qwen3-4B): structure the claim, write its FOL form and search queries;
+plus the research agent's three short calls (split, queries, decide; claimscan/agents/loop.py).
 
 The aggregator's prompt lives in rear_aggregator.py (SYSTEM_PROMPT); no front_facer prompt yet. The output shape is
 claimscan/neurosymbolic_layer/fol/decomposition.py DECOMPOSER_SCHEMA; the few-shot answers below must validate
