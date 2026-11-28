@@ -7,7 +7,6 @@ NLI input is a pair: premise = the evidence sentences joined, hypothesis = the c
 Labels: entailment -> TRUE, contradiction -> FALSE, neutral -> NOT ENOUGH INFO.
 Chosen with verifier.inference_model in configs/default.yaml.
 """
-import torch
 import torch.nn as nn
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 

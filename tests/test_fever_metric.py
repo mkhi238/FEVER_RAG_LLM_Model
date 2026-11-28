@@ -1,6 +1,5 @@
 """FEVER metric (vendored from huggingface/evaluate PR #710), its adapter, and the gold loaders."""
 import sys
-from pathlib import Path
 
 import pandas as pd
 import pytest

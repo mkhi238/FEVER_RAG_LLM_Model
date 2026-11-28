@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import time
 
-from claimscan.rerank.base import Reranker, sort_scores
+from claimscan.rerank.base import Reranker
 
 
 class CohereReranker(Reranker):

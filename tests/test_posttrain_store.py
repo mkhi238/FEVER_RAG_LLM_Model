@@ -1,6 +1,5 @@
 """posttrain_store: rows written to sft_examples from stubbed downloads, and the TRL rows load_sft_dataset builds."""
 import json
-import sqlite3
 
 import numpy as np
 import pandas as pd

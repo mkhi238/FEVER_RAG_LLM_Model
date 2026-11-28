@@ -5,7 +5,6 @@ Veto gate: applied only if verifier conf < 0.6 OR llm_confidence >= 0.9.
 Tests that need the user's aggregate()/final_label() skip until rear_aggregator.py has them;
 the disabled and fail-open paths run either way.
 """
-import math
 
 import pandas as pd
 import pytest
