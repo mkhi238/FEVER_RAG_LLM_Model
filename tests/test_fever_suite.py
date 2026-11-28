@@ -24,6 +24,12 @@ One test, test_suite_matches_baseline, checks against tests/data/fever_suite_hyb
   - any N: per-claim predicted labels, at most MAX_FLIPS differ
   - 300 claims: also label accuracy / FEVER score within MAX_FLIPS claims, and retrieval metrics exactly
 Results are written to <eval_dir>/fever_suite/latest_n<N>.json (read by the /fever skill).
+
+FOL mode (branch natlog, claimscan/eval/fol_suite.py): --fol fallback | llm scores verify_fol next to the plain verifier
+on the same claims and evidence (the aggregator is off). `fallback` decomposes every claim as one atom (no LLM server;
+its labels must equal the plain ones, test_fol_matches_plain_on_fallback); `llm` calls the decomposer on llama-server
+(--fol-url, default llamacpp/roles.yaml). Files get `_fol` / `_fol_llm`; the summary is under "fol" in latest_n<N>*.json
+and the per-claim rows (formula, units, reason, fallback) in fol_rows_n<N>*.jsonl.
 """
 from __future__ import annotations
 
@@ -165,11 +171,17 @@ def suite(request):
   out_dir = Path(cfg.eval_dir) / "fever_suite"
   verifier = request.config.getoption("--verifier") or cfg.verifier_inference_model
   aggregator = request.config.getoption("--aggregator")
+  fol = request.config.getoption("--fol")
+  if fol != "off":
+    aggregator = "none"                    # FOL mode scores verify_fol against the plain verifier, no aggregator
   tag = "" if verifier == base["verifier"] else "_" + verifier.replace("/", "__")   # other verifiers: own files
-  tag += "_noagg" if aggregator == "none" else ""
+  tag += "_noagg" if aggregator == "none" and fol == "off" else ""
+  tag += {"off": "", "fallback": "_fol", "llm": "_fol_llm"}[fol]
   services_factory = _services_factory(cfg, B, all_fused, base, out_dir, verifier, index_tag)
   records = []
   decider = _aggregator(cfg, aggregator, records)
+  if fol != "off":
+    decider = _fol_decider(cfg, services_factory(None).model, fol, request.config.getoption("--fol-url"))
   e2e = B.e2e_stage(claims, {RETRIEVER: fused}, out_dir / f"e2e_n{n}{tag}.json", k=base["k"],
                     conf_threshold=base["conf_threshold"], threads=2, services_factory=services_factory,
                     gold=gold, cfg=cfg, decider=decider)[RETRIEVER]
@@ -186,18 +198,51 @@ def suite(request):
             "verifier": verifier, "baseline_verifier": base["verifier"], "faiss_index": cfg.retriever_index_file,
             "reranker": cfg.rerank_backend, "aggregator": aggregator,
             "vetoes": sum(r["vetoed"] for r in records), "aggregator_errors": sum(bool(r["error"]) for r in records),
-            "labels": claims["label_text"].value_counts().to_dict(), "retrieval": retrieval, "e2e": e2e,
+            "fol_mode": fol, "labels": claims["label_text"].value_counts().to_dict(), "retrieval": retrieval, "e2e": e2e,
             "flips_vs_baseline": flips, "baseline": {"retrieval": base["retrieval"], "e2e": base["e2e"]},
             "wall_clock_s": round(time.perf_counter() - t, 1)}
+  if fol != "off":
+    from claimscan.eval.fever_eval import to_reference
+    from claimscan.eval.fol_suite import summary
+    refs = [to_reference(c.label_text, gold.get(int(c.id), [])) for c in claims.itertuples()]
+    result["fol"] = summary(decider.rows, refs)
+    with open(out_dir / f"fol_rows_n{n}{tag}.jsonl", "w") as f:
+      for c, r in zip(claims.itertuples(), decider.rows):
+        f.write(json.dumps({"id": int(c.id), "gold": c.label_text, **r}, ensure_ascii=False) + "\n")
   out_dir.mkdir(parents=True, exist_ok=True)
   (out_dir / f"latest_n{n}{tag}.json").write_text(json.dumps(result, indent=2))
   return result, base
+
+
+def _fol_decider(cfg, model, mode: str, url: str | None):
+  """FOL mode's decider (claimscan/eval/fol_suite.py): fallback decomposition, or the decomposer on llama-server."""
+  from claimscan.eval.fol_suite import FOLDecider
+  client = None
+  if mode == "llm":
+    from claimscan.instruct.front_decomposer import build_client
+    client = build_client("decomposer", url)
+  return FOLDecider(model, cfg, client)
 
 
 def _skip_if_other_verifier(result):
   if result["verifier"] != result["baseline_verifier"]:
     pytest.skip(f"--verifier {result['verifier']}: the baseline is for {result['baseline_verifier']}; "
                 "see latest_n<N>_<model>.json")
+  if result["fol_mode"] == "llm":
+    pytest.skip("--fol llm: the baseline is the plain verifier's; the FOL numbers are under 'fol' in latest_n<N>_fol_llm.json")
+
+
+def test_fol_matches_plain_on_fallback(suite):
+  """FOL mode only: with the fallback decomposition (whole claim = one atom) verify_fol gives the plain label on
+  every claim. With --fol llm this only checks that every claim got a FOL row."""
+  result, _ = suite
+  if result["fol_mode"] == "off":
+    pytest.skip("FOL mode off (--fol fallback | llm)")
+  fol = result["fol"]
+  assert fol["n_claims"] == result["n_claims"]
+  if result["fol_mode"] == "fallback":
+    assert fol["labels_differ"] == 0 and fol["decomposer_fallback_rate"] == 1.0, fol
+    assert fol["plain"] == fol["fol"]
 
 
 def test_suite_matches_baseline(suite):

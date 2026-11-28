@@ -7,6 +7,11 @@ def pytest_addoption(parser):
   parser.addoption("--aggregator", default="aggregator_dpo",
                    help="rear aggregator for the FEVER suite: an adapter dir under <artifacts>/models (default: the "
                         "trained DPO one) whose labels are scored, or 'none' for the verifier's labels")
+  parser.addoption("--fol", default="off", choices=["off", "fallback", "llm"],
+                   help="FEVER suite FOL mode (claimscan/eval/fol_suite.py): verify_fol next to the plain verifier; "
+                        "fallback = whole claim as one atom (no LLM server), llm = the decomposer on llama-server")
+  parser.addoption("--fol-url", default=None,
+                   help="decomposer llama-server URL for --fol llm (default: the decomposer role in llamacpp/roles.yaml)")
   parser.addoption("--natlog-claims", type=int, default=10,
                    help="claims for the natlog suite (tests/test_natlog_suite.py; a label-balanced slice of the 300)")
   parser.addoption("--gold-split", default="validation", choices=["validation", "train"],
