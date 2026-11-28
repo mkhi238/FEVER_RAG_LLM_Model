@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from claimscan.verifier.task_data import load_wordnet, paws_pairs, squad_pairs, wordnet_pairs
-from claimscan.verifier.tasks import TASK_NAMES, TASKS, TaskVerifiers, _View, hypothesis
+from claimscan.verifier.tasks import TASK_NAMES, TASKS, TaskVerifiers, hypothesis
 
 
 def test_templates():
@@ -48,6 +48,16 @@ def test_task_verifiers_zero_shot_and_separate():
   assert loaded == ["base-nli", "some/other-nli"]
   with pytest.raises(ValueError):
     tv.model("summarise")
+
+
+def test_from_config_reads_the_natlog_section():
+  from types import SimpleNamespace
+  cfg = SimpleNamespace(natlog={"base_model": "shared-base"}, verifier_inference_model="fever-nli",
+                        artifacts_root="/mnt/d/art", verifier_nei_prob_threshold=0.2)
+  tv = TaskVerifiers.from_config(cfg, loader=FakeVerifier)
+  assert (tv.base_name, str(tv.root), tv.nei_cut) == ("shared-base", "/mnt/d/art", 0.2)
+  cfg.natlog = {}
+  assert TaskVerifiers.from_config(cfg, loader=FakeVerifier).base_name == "fever-nli"
 
 
 def test_explain_is_bidirectional():
