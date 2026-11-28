@@ -36,8 +36,10 @@ Prior work: ProgramFC (Pan et al. 2023), FOLK (Wang & Shu 2023), ProoFVer, QA-Na
 | `claimscan/verifier/task_data.py` | adapter training pairs per task (WordNet, PAWS, SQuAD 2, MED) |
 | `claimscan/verifier/train_task_adapter.py` | LoRA (or `--separate` full) fine-tune of one task |
 | `natlog/automaton.py`, `natlog/verify.py` | (earlier commits) + `table_with(forward_supports)`, `verify_claim(min_sim=, forward_supports=)` |
+| `claimscan/eval/fol_suite.py` | FOL mode of the FEVER suite (`tests/test_fever_suite.py --fol fallback\|llm`): `FOLDecider`, plain vs FOL scored with the FEVER metric, decomposer fallback count |
+| `claimscan/eval/decomposer_run.py` | the decomposer alone on N FEVER claims against llama-server: per-claim JSONL + summary (valid first try / after repair / fallback) |
 | `configs/default.yaml` `natlog:` | checker, quantifier_mode, min_sim, forward_supports, decomposer_attempts, per-task model / adapter / min_sim, data dirs |
-| tests | `test_fol_formula.py`, `test_fol_verify.py`, `test_front_decomposer.py`, `test_task_verifiers.py`, `test_fol_sft_reward.py` |
+| tests | `test_fol_formula.py`, `test_fol_verify.py`, `test_front_decomposer.py`, `test_task_verifiers.py`, `test_fol_sft_reward.py`, `test_fol_suite.py`, `test_decomposer_run.py`, `test_task_adapter_training.py` |
 
 ## Decisions made (and why)
 - **JSON, not FOL strings, from the model.** A JSON schema turns into a llama-server grammar, so the output always
@@ -79,12 +81,17 @@ python -m claimscan.verifier.task_data --task all --limit 2000           # -> <a
 python -m claimscan.verifier.train_task_adapter --task define --max-steps 200 --max-length 128
 python -m claimscan.neurosymbolic_layer.fol.sft_data                    # -> <artifacts>/natlog/fol_sft/
 python -m pytest -q tests/test_fol_*.py tests/test_front_decomposer.py tests/test_task_verifiers.py
+python -m pytest -q tests/test_fever_suite.py --fever-claims 10 --fol fallback   # FOL mode, no LLM server (= plain labels)
+python -m pytest -q tests/test_fever_suite.py --fever-claims 10 --fol llm        # FOL mode, decomposer on llama-server
+python -m claimscan.eval.decomposer_run --n 20 [--url http://127.0.0.1:8083/v1]  # decomposer validity, llama-server
 ```
 
 ## Next
 1. Run the decomposer against the real Qwen3-4B on llama-server (the user's llama.cpp build) on ~20 FEVER claims and
-   look at validity / repair rates.
-2. Wire `verify_fol` into the natlog suite (`tests/test_natlog_suite.py`) as a second mode once the evals below are OK'd.
+   look at validity / repair rates. Script ready: `python -m claimscan.eval.decomposer_run --n 20`
+   (tested with FakeClient only).
+2. Done (2026-11-28): `verify_fol` is a mode of the FEVER suite (`--fol fallback|llm`, `claimscan/eval/fol_suite.py`).
+   Not run on real claims yet; `--fol llm` needs the user's llama-server.
 3. FEVER silver SFT records with a teacher (choice of teacher open), then LoRA SFT of the decomposer, then GRPO with
    `fol_reward` (after Dec 22).
 4. Train the task adapters past smoke size once the dev evals below are approved.
