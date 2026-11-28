@@ -1,7 +1,7 @@
 """Natural-logic claim suite: retrieve -> rerank -> the natural-logic verifier, on N FEVER validation claims.
 
-The full-model test for the natural-logic layer (docs/OVERHAUL.md). It skips until
-claimscan/neurosymbolic_layer/natlog/verify.py exists, whose entry point is
+The full-model test for the natural-logic layer (docs/OVERHAUL.md, docs/NATLOG_FOL.md). It skips when the artifacts,
+spaCy or en_core_web_sm are missing. The entry point is claimscan/neurosymbolic_layer/natlog/verify.py
 
     verify_claim(claim: str, evidence: list[str], nli, encode) -> NatlogResult
       .label   "TRUE" | "FALSE" | "NOT ENOUGH INFO"
@@ -16,13 +16,16 @@ deselects it (tests/conftest.py); run it by naming the file:
     pytest tests/test_natlog_suite.py --natlog-claims 300  # the whole sample
 
 Same claims and retrieval as the FEVER suite (its cached hybrid hits, a label-balanced slice of the 300-claim
-sample), the same reranker and k as the pipeline, so the numbers sit next to the FEVER suite's. ``nli`` is the
+sample), the same reranker and k as the pipeline, so the numbers sit next to the FEVER suite's. min_sim and
+forward_supports come from the natlog: section of default.yaml. (The FOL layer's eval is a mode of the FEVER suite:
+tests/test_fever_suite.py --fol fallback | llm.) ``nli`` is the
 config's DeBERTa NLI verifier, ``encode`` the retriever's bge-small encoder. Scored only with the existing FEVER
 metric (claimscan/eval/fever_eval.py: label accuracy, FEVER score, evidence precision / recall / F1), with the
 predicted evidence = the ``used`` sentences. Results go to <eval_dir>/natlog_suite/latest_n<N>.json.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import time
 from datetime import datetime
@@ -37,8 +40,12 @@ pytestmark = pytest.mark.natlog_suite
 
 @pytest.fixture(scope="module")
 def natlog_run(request):
+  pytest.importorskip("spacy")
+  if importlib.util.find_spec("en_core_web_sm") is None:
+    pytest.skip("spaCy model en_core_web_sm not installed")
   natlog = pytest.importorskip("claimscan.neurosymbolic_layer.natlog.verify")
   pytest.importorskip("pandas")
+  from claimscan.neurosymbolic_layer.fol.verify import settings
   from claimscan.config import config as cfg
   from claimscan.eval import benchmark as B
   from claimscan.eval.fever_eval import fever_scores, to_prediction, to_reference
@@ -58,6 +65,7 @@ def natlog_run(request):
   from sentence_transformers import SentenceTransformer
   encode = SentenceTransformer(cfg.retriever_model, device="cpu").encode
 
+  nl = settings(cfg)
   t = time.perf_counter()
   preds, refs, rows = [], [], []
   for c in claims.itertuples():
@@ -68,7 +76,7 @@ def natlog_run(request):
     found = [(f"{h['id']}#{h['line']}", _lookup_text(services.corpus_df, h["id"], h["line"])) for h in hits]
     found = [(d, s) for d, s in found if s is not None]
     docids, evidence = [d for d, _ in found], [s for _, s in found]
-    r = natlog.verify_claim(c.claim, evidence, services.model, encode)
+    r = natlog.verify_claim(c.claim, evidence, services.model, encode, float(nl["min_sim"]), bool(nl["forward_supports"]))
     used = [docids[i] for i in r.used]
     preds.append(to_prediction(r.label, used))
     refs.append(to_reference(c.label_text, gold.get(cid, [])))
