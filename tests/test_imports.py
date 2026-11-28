@@ -8,6 +8,9 @@ MODULES = [
   "claimscan.data.posttrain_store",
   "claimscan.neurosymbolic_layer",
   "claimscan.neurosymbolic_layer.score",
+  "claimscan.neurosymbolic_layer.rules",
+  "claimscan.neurosymbolic_layer.text",
+  "claimscan.evidence.store",
   "claimscan.evidence.select",
   "claimscan.retrieval.hybrid_retriever",
   "claimscan.retrieval.faiss_batch",
@@ -25,6 +28,10 @@ MODULES = [
   "claimscan.instruct.schemas",
   "claimscan.instruct.chat_clients",
   "claimscan.instruct.rear_aggregator",
+  "claimscan.instruct.front_decomposer",
+  "claimscan.instruct.prompts",
+  "claimscan.llm",
+  "claimscan.llm.client",
   "claimscan.agents",
   "claimscan.graph",
   "claimscan.rerank",
@@ -41,7 +48,12 @@ NEEDS_FAISS = [
   "claimscan.eval.eval_retriever",
   "claimscan.eval.benchmark",
   "claimscan.tracking",
+  "claimscan.retrieval.faiss_extend",
+  "claimscan.retrieval.faiss_pq",
+  "claimscan.graph.make_graphs",
+  "claimscan.graph.retriever_recall",
 ]
+# Not imported on purpose: claimscan.instruct.posttraining (a training script: it loads Gemma and trains at import).
 
 
 @pytest.mark.parametrize("name", MODULES)
