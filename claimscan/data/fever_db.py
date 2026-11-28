@@ -6,10 +6,12 @@ Tables:
                                           Row order = the old parquet order (eval samples depend on it).
   evidence  (claim_id, set_id, page, line) gold evidence, one row per sentence; set_id groups one evidence set.
                                           Line 0 is stored as 0 (the HF loader wrote it as -1). NEI claims have none.
+  links     (page, line, target)          optional: the pages a sentence links to (for the agent's "follow" hop).
 
 Build (once):
     python -m claimscan.data.fever_db claims                  # claims + evidence from HF (fever/fever parquet), ~1 min
     python -m claimscan.data.fever_db sentences wiki-pages.zip  # Wikipedia sentences from the FEVER dump, slow
+    python -m claimscan.data.fever_db links wiki-pages.zip      # sentence -> page links (optional)
 
 Browse it: sqlite3 <file>, or any SQLite viewer (e.g. DB Browser for SQLite, the VS Code "SQLite Viewer" extension).
 """
@@ -67,6 +69,24 @@ def sentences(pages=None, db=None):
                                con, params=chunk)
              for chunk in (pages[i:i + 900] for i in range(0, len(pages), 900))]
   return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["id", "line", "text"])
+
+
+def linked_pages(hits, limit=10, db=None):
+  """Pages the given sentences link to, first-seen order, deduplicated, at most `limit`.
+  hits: (page, line) pairs or dicts with "id" and "line". Empty if the links table was never built."""
+  pairs = [(h["id"], int(h["line"])) if isinstance(h, dict) else (h[0], int(h[1])) for h in hits]
+  seen, out = {p for p, _ in pairs}, []
+  with connect(db) as con:
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='links'").fetchone():
+      return []
+    for page, line in pairs:
+      for (target,) in con.execute("SELECT target FROM links WHERE page = ? AND line = ? ORDER BY rowid", (page, line)):
+        if target not in seen:
+          seen.add(target)
+          out.append(target)
+          if len(out) >= limit:
+            return out
+  return out
 
 
 def iter_sentences(batch=100_000, db=None):
@@ -152,10 +172,53 @@ def build_sentences(wiki_zip, db=None):
       print(f"{name}: {total:,} sentences")
 
 
+_BRACKETS = {"(": "-LRB-", ")": "-RRB-", "[": "-LSB-", "]": "-RSB-", "{": "-LCB-", "}": "-RCB-", ":": "-COLON-"}
+
+
+def page_id(title):
+  """A link target as written in wiki-pages ("Aliens (film)") -> the page id used everywhere else ("Aliens_-LRB-film-RRB-")."""
+  return "".join(_BRACKETS.get(ch, ch) for ch in title.strip()).replace(" ", "_")
+
+
+def write_links(rows, db=None):
+  """Add (page, line, target) rows to the links table (created if missing)."""
+  with connect(db, write=True) as con:
+    con.execute("CREATE TABLE IF NOT EXISTS links (page TEXT NOT NULL, line INTEGER NOT NULL, target TEXT NOT NULL)")
+    con.executemany("INSERT INTO links VALUES (?, ?, ?)", rows)
+
+
+def build_links(wiki_zip, db=None):
+  """Sentence -> page links from the FEVER wiki-pages.zip. Each line is "num<TAB>text<TAB>anchor<TAB>target<TAB>...";
+  the targets (every second field after the text) become rows (page, line, page_id(target)).
+  The sentences table is untouched. Rebuilds the links table from scratch."""
+  with connect(db, write=True) as con:
+    con.execute("DROP TABLE IF EXISTS links")
+  total = 0
+  with zipfile.ZipFile(wiki_zip) as z:
+    for name in sorted(n for n in z.namelist() if n.endswith(".jsonl")):
+      rows = []
+      for raw in z.open(name):
+        page = json.loads(raw)
+        for entry in (page.get("lines") or "").split("\n"):
+          parts = entry.split("\t")
+          if len(parts) < 4 or not parts[0].strip().isdigit():
+            continue
+          line = int(parts[0])
+          targets = {page_id(t) for t in parts[3::2] if t.strip()}
+          rows.extend((page["id"], line, t) for t in sorted(targets) if t != page["id"])
+      write_links(rows, db)
+      total += len(rows)
+      print(f"{name}: {total:,} links")
+  with connect(db, write=True) as con:
+    con.execute("CREATE INDEX IF NOT EXISTS links_page_line ON links (page, line)")
+
+
 if __name__ == "__main__":
   if sys.argv[1:2] == ["claims"]:
     download_claims_and_evidence()
   elif sys.argv[1:2] == ["sentences"] and len(sys.argv) == 3:
     build_sentences(sys.argv[2])
+  elif sys.argv[1:2] == ["links"] and len(sys.argv) == 3:
+    build_links(sys.argv[2])
   else:
     print(__doc__)

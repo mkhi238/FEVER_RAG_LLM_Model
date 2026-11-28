@@ -1,1 +1,2 @@
-"""Empty for now. The research agent (Qwen3-4B, search(query) | stop) goes here: ClaimScan plan, Oct 29 to Nov 1."""
+"""The research agent: claimscan/agents/loop.py (LangGraph per-claim loop, split -> queries -> retrieve -> verify ->
+decide search | follow | stop, max 3 hops)."""

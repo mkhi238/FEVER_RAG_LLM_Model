@@ -33,6 +33,7 @@ MODULES = [
   "claimscan.llm",
   "claimscan.llm.client",
   "claimscan.agents",
+  "claimscan.agents.loop",
   "claimscan.graph",
   "claimscan.rerank",
   "claimscan.rerank.base",

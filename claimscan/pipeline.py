@@ -144,8 +144,18 @@ def fact_check_detailed(claim, services: Services, k=30, conf_threshold=0.5) -> 
   ``services.corpus_df`` is a corpus DataFrame (raw or ``index_corpus``-ed) or anything with a
   ``for_hits(hits)`` method returning one, such as ``claimscan.evidence.store.SentenceStore``.
   """
+  return verdict_from_hits(claim, services.retriever.search(claim, k=search_k(services, k)), services, k, conf_threshold)
+
+
+def search_k(services: Services, k=30):
+  """How many hits fact_check_detailed retrieves: rerank.candidates with a reranker, else k."""
+  return config.rerank_candidates if getattr(services, "reranker", None) is not None else k
+
+
+def verdict_from_hits(claim, evidence_results, services: Services, k=30, conf_threshold=0.5) -> Verdict:
+  """Everything in fact_check_detailed after the search: rerank -> get_evidence -> verify -> NEI rule.
+  The agent loop (claimscan/agents/loop.py) calls this on its own hit pool, so its decisions match the pipeline's."""
   reranker = getattr(services, "reranker", None)
-  evidence_results = services.retriever.search(claim, k=config.rerank_candidates if reranker else k)
   corpus = services.corpus_df
   if hasattr(corpus, "for_hits"):
     corpus = corpus.for_hits(evidence_results)
